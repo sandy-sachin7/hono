@@ -429,6 +429,116 @@ describe('Compress Middleware', () => {
       expect(noEncoding.headers.get('Content-Length')).toBe('1024')
     })
 
+    it.each(['gzip', 'deflate'])(
+      'should cancel the response body for HEAD requests compressed with %s',
+      async (encoding) => {
+        const app = new Hono()
+        const cancel = vi.fn()
+        app.use('*', compress())
+        app.get('/stream', (c) => {
+          c.header('Content-Type', 'text/plain')
+          c.header('Content-Length', '1024')
+          return c.body(new ReadableStream({ cancel }))
+        })
+
+        const res = await app.request('/stream', {
+          method: 'HEAD',
+          headers: { 'Accept-Encoding': encoding },
+        })
+        expect(res.status).toBe(200)
+        expect(res.headers.get('Content-Encoding')).toBe(encoding)
+        expect(res.headers.get('Content-Length')).toBeNull()
+        expect(res.headers.get('Vary')).toBe('Accept-Encoding')
+        expect(res.body).toBeNull()
+        expect(cancel).toHaveBeenCalledTimes(1)
+      }
+    )
+
+    it('should cancel the response body for identity HEAD requests', async () => {
+      const app = new Hono()
+      const cancel = vi.fn()
+      app.use('*', compress())
+      app.get('/stream', (c) => {
+        c.header('Content-Type', 'text/plain')
+        c.header('Content-Length', '1024')
+        return c.body(new ReadableStream({ cancel }))
+      })
+
+      const res = await app.request('/stream', { method: 'HEAD' })
+      expect(res.status).toBe(200)
+      expect(res.headers.get('Content-Encoding')).toBeNull()
+      expect(res.headers.get('Content-Length')).toBe('1024')
+      expect(res.headers.get('Vary')).toBe('Accept-Encoding')
+      expect(res.body).toBeNull()
+      expect(cancel).toHaveBeenCalledTimes(1)
+    })
+
+    it('should return the HEAD response if cancel() never settles', async () => {
+      const app = new Hono()
+      const cancel = vi.fn(() => new Promise<void>(() => {}))
+      app.use('*', compress())
+      app.get('/stream', (c) => {
+        c.header('Content-Type', 'text/plain')
+        c.header('Content-Length', '1024')
+        return c.body(new ReadableStream({ cancel }))
+      })
+
+      const res = await app.request('/stream', {
+        method: 'HEAD',
+        headers: { 'Accept-Encoding': 'gzip' },
+      })
+      expect(res.status).toBe(200)
+      expect(res.headers.get('Content-Encoding')).toBe('gzip')
+      expect(res.body).toBeNull()
+      expect(cancel).toHaveBeenCalledTimes(1)
+    })
+
+    it('should return the HEAD response if cancel() fails', async () => {
+      const app = new Hono()
+      const cancel = vi.fn(() => {
+        throw new Error('cancel failed')
+      })
+      app.use('*', compress())
+      app.get('/stream', (c) => {
+        c.header('Content-Type', 'text/plain')
+        c.header('Content-Length', '1024')
+        return c.body(new ReadableStream({ cancel }))
+      })
+
+      const res = await app.request('/stream', {
+        method: 'HEAD',
+        headers: { 'Accept-Encoding': 'gzip' },
+      })
+      expect(res.status).toBe(200)
+      expect(res.headers.get('Content-Encoding')).toBe('gzip')
+      expect(res.body).toBeNull()
+      expect(cancel).toHaveBeenCalledTimes(1)
+    })
+
+    it('should return the HEAD response if the body is locked', async () => {
+      const app = new Hono()
+      app.use('*', compress())
+      app.get('/stream', () => {
+        const res = new Response(new ReadableStream(), {
+          headers: {
+            'Content-Type': 'text/plain',
+            'Content-Length': '1024',
+            Vary: 'Accept-Encoding',
+          },
+        })
+        res.body!.getReader()
+        return res
+      })
+
+      const res = await app.request('/stream', {
+        method: 'HEAD',
+        headers: { 'Accept-Encoding': 'gzip' },
+      })
+      expect(res.status).toBe(200)
+      expect(res.headers.get('Content-Encoding')).toBe('gzip')
+      expect(res.body).toBeNull()
+    })
+
     it('should compress custom 404 Not Found responses', async () => {
       const res = await testCompression('/not-found', 'gzip', 'gzip')
       expect(res.status).toBe(404)
